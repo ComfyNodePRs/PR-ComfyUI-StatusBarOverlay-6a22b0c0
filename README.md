@@ -25,73 +25,45 @@ A ComfyUI custom node that draws a status bar over the top of each image in an i
 
 For each image in the batch, the node fills the top `bar_height` pixels with `bar_color`, draws `status` using the selected alignment, and returns the result as a ComfyUI `IMAGE`.
 
-## Multi Value Generator
+## KSampler Multi Run
 
-- Name: `Multi Value Generator`
-- Category: `utils/value`
-- Outputs: `VALUE_LIST`, `STRING`, `INT`
+- Name: `KSampler Multi Run`
+- Category: `sampling`
+- Outputs: `LATENT`, `STRING`, `INT`, `INT`, `INT`
 
-Generates `batch_size` values for `seed`, `int`, or `float`.
-The third output returns the current `batch_size` as an `INT`, useful for later grid width or height inputs.
+Runs ComfyUI's sampler multiple times for a random seed x CFG grid. The node is limited to `5 x 5`, or 25 runs maximum.
 
 Inputs:
 
-- `value_type`: `seed`, `int`, or `float`
-- `batch_size`: number of values to generate
-- `min_value`, `max_value`: range for `int` and `float`
-- `seed_min`, `seed_max`: range for `seed`
-- `float_decimals`: decimal places for `float`
+- `seed_count`: number of seed values, max `5`
+- `seed_min`, `seed_max`: random seed range
+- `cfg_count`: number of CFG values, max `5`
+- `cfg_min`, `cfg_max`: CFG range
+- `cfg_decimals`: decimal places for generated CFG values
+- `steps_values`: comma-separated step values. Use one value for all runs, or one value per run.
+- `denoise_values`: comma-separated denoise values. Use one value for all runs, or one value per run.
 
-### Seed Example
+Outputs:
 
-Input:
+- `samples`: latent batch from all runs
+- `run_info`: readable summary of each run
+- `columns`: seed count, useful for `Batch Image Grid`
+- `rows`: CFG count, useful for `Batch Image Grid`
+- `batch_size`: total run count
 
-- `value_type = seed`
-- `batch_size = 3`
+Example:
+
+- `seed_count = 3`
 - `seed_min = 100000000`
 - `seed_max = 999999999`
+- `cfg_count = 3`
+- `cfg_min = 4.0`
+- `cfg_max = 8.0`
+- `steps_values = 20`
+- `denoise_values = 1.0`
 
-Example output:
-
-```text
-202301931, 819203774, 551920384
-```
-
-### Float Example
-
-Input:
-
-- `value_type = float`
-- `batch_size = 3`
-- `min_value = 4.0`
-- `max_value = 8.0`
-- `float_decimals = 2`
-
-Output:
-
-```text
-4.0, 6.0, 8.0
-```
-
-### Int Example
-
-Input:
-
-- `value_type = int`
-- `batch_size = 4`
-- `min_value = 10`
-- `max_value = 30`
-
-Output:
-
-```text
-10, 17, 23, 30
-```
-
-### Current Limits
-
-- This node only generates a value list.
-- KSampler repeated execution and image grid merge should be handled by separate nodes.
+This creates 9 latent samples. Connect `columns` and `rows` to `Batch Image Grid` after `VAEDecode`.
+Seeds are placed on the horizontal axis, and CFG values are placed on the vertical axis.
 
 ## Batch Image Grid
 

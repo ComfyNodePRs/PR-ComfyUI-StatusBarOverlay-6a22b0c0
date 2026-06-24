@@ -1,9 +1,18 @@
 import os
 import random
+import importlib
 
 import numpy as np
 import torch
 from PIL import Image, ImageDraw, ImageFont
+
+try:
+    import comfy.samplers
+except ImportError:
+    comfy = None
+
+
+_COMMON_KSAMPLER_OVERRIDE = None
 
 
 def hex_to_rgb(hex_color: str):
@@ -187,42 +196,78 @@ class StatusBarOverlay:
         return (torch.stack(output_images, dim=0),)
 
 
-class MultiValueGenerator:
+def _sampler_names():
+    if comfy is not None:
+        return comfy.samplers.KSampler.SAMPLERS
+    return ["euler"]
+
+
+def _scheduler_names():
+    if comfy is not None:
+        return comfy.samplers.KSampler.SCHEDULERS
+    return ["normal"]
+
+
+def _get_common_ksampler():
+    if _COMMON_KSAMPLER_OVERRIDE is not None:
+        return _COMMON_KSAMPLER_OVERRIDE
+
+    comfy_nodes = importlib.import_module("nodes")
+    if not hasattr(comfy_nodes, "common_ksampler"):
+        raise RuntimeError("ComfyUI common_ksampler was not found.")
+    return comfy_nodes.common_ksampler
+
+
+def _random_seeds(start, end, count):
+    if start > end:
+        raise ValueError("seed_min must be less than or equal to seed_max")
+    return [random.randint(start, end) for _ in range(count)]
+
+
+def _linspace_float(start, end, count, decimals):
+    if start > end:
+        raise ValueError("cfg_min must be less than or equal to cfg_max")
+    if count == 1:
+        return [round(float(start), decimals)]
+
+    step = (end - start) / (count - 1)
+    return [round(start + (index * step), decimals) for index in range(count)]
+
+
+def _parse_int_sequence(value, name, expected_count):
+    values = [int(part.strip()) for part in str(value).split(",") if part.strip()]
+    if not values:
+        raise ValueError(f"{name} must contain at least one integer.")
+    if len(values) not in (1, expected_count):
+        raise ValueError(f"{name} must contain either 1 value or {expected_count} values.")
+    return values
+
+
+def _parse_float_sequence(value, name, expected_count):
+    values = [float(part.strip()) for part in str(value).split(",") if part.strip()]
+    if not values:
+        raise ValueError(f"{name} must contain at least one float.")
+    if len(values) not in (1, expected_count):
+        raise ValueError(f"{name} must contain either 1 value or {expected_count} values.")
+    return values
+
+
+class KSamplerMultiRun:
     @classmethod
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "value_type": (
-                    ["seed", "int", "float"],
-                    {
-                        "default": "seed",
-                    },
-                ),
-                "batch_size": (
+                "model": ("MODEL",),
+                "positive": ("CONDITIONING",),
+                "negative": ("CONDITIONING",),
+                "latent_image": ("LATENT",),
+                "seed_count": (
                     "INT",
                     {
                         "default": 3,
                         "min": 1,
-                        "max": 1024,
+                        "max": 5,
                         "step": 1,
-                    },
-                ),
-                "min_value": (
-                    "FLOAT",
-                    {
-                        "default": 4.0,
-                        "min": -999999.0,
-                        "max": 999999.0,
-                        "step": 0.01,
-                    },
-                ),
-                "max_value": (
-                    "FLOAT",
-                    {
-                        "default": 8.0,
-                        "min": -999999.0,
-                        "max": 999999.0,
-                        "step": 0.01,
                     },
                 ),
                 "seed_min": (
@@ -243,7 +288,36 @@ class MultiValueGenerator:
                         "step": 1,
                     },
                 ),
-                "float_decimals": (
+                "cfg_count": (
+                    "INT",
+                    {
+                        "default": 3,
+                        "min": 1,
+                        "max": 5,
+                        "step": 1,
+                    },
+                ),
+                "cfg_min": (
+                    "FLOAT",
+                    {
+                        "default": 4.0,
+                        "min": 0.0,
+                        "max": 100.0,
+                        "step": 0.01,
+                        "round": 0.01,
+                    },
+                ),
+                "cfg_max": (
+                    "FLOAT",
+                    {
+                        "default": 8.0,
+                        "min": 0.0,
+                        "max": 100.0,
+                        "step": 0.01,
+                        "round": 0.01,
+                    },
+                ),
+                "cfg_decimals": (
                     "INT",
                     {
                         "default": 2,
@@ -252,55 +326,94 @@ class MultiValueGenerator:
                         "step": 1,
                     },
                 ),
+                "steps_values": (
+                    "STRING",
+                    {
+                        "default": "20",
+                        "multiline": False,
+                    },
+                ),
+                "denoise_values": (
+                    "STRING",
+                    {
+                        "default": "1.0",
+                        "multiline": False,
+                    },
+                ),
+                "sampler_name": (_sampler_names(),),
+                "scheduler": (_scheduler_names(),),
             },
         }
 
-    RETURN_TYPES = ("VALUE_LIST", "STRING", "INT")
-    RETURN_NAMES = ("values", "values_text", "batch_size")
-    FUNCTION = "generate"
-    CATEGORY = "utils/value"
+    RETURN_TYPES = ("LATENT", "STRING", "INT", "INT", "INT")
+    RETURN_NAMES = ("samples", "run_info", "columns", "rows", "batch_size")
+    FUNCTION = "sample_multi"
+    CATEGORY = "sampling"
 
-    def generate(self, value_type, batch_size, min_value, max_value, seed_min, seed_max, float_decimals):
-        count = int(batch_size)
+    def sample_multi(
+        self,
+        model,
+        positive,
+        negative,
+        latent_image,
+        seed_count,
+        seed_min,
+        seed_max,
+        cfg_count,
+        cfg_min,
+        cfg_max,
+        cfg_decimals,
+        steps_values,
+        denoise_values,
+        sampler_name,
+        scheduler,
+    ):
+        seed_count = int(seed_count)
+        cfg_count = int(cfg_count)
+        run_count = seed_count * cfg_count
 
-        if value_type == "seed":
-            start = int(seed_min)
-            end = int(seed_max)
-            if start > end:
-                raise ValueError("seed_min must be less than or equal to seed_max")
+        if seed_count > 5 or cfg_count > 5 or run_count > 25:
+            raise ValueError("KSampler Multi Run is limited to 5 seeds x 5 cfg values, max 25 runs.")
 
-            values = [random.randint(start, end) for _ in range(count)]
-        elif value_type == "int":
-            if float(min_value) > float(max_value):
-                raise ValueError("min_value must be less than or equal to max_value")
+        seeds = _random_seeds(int(seed_min), int(seed_max), seed_count)
+        cfgs = _linspace_float(float(cfg_min), float(cfg_max), cfg_count, int(cfg_decimals))
+        steps = _parse_int_sequence(steps_values, "steps_values", run_count)
+        denoises = _parse_float_sequence(denoise_values, "denoise_values", run_count)
+        common_ksampler = _get_common_ksampler()
 
-            start = float(min_value)
-            end = float(max_value)
-            values = self._generate_int_values(count, start, end)
-        else:
-            start = float(min_value)
-            end = float(max_value)
-            if start > end:
-                raise ValueError("min_value must be less than or equal to max_value")
+        output_samples = []
+        run_lines = []
 
-            values = self._generate_float_values(count, start, end, int(float_decimals))
+        for cfg_index, cfg in enumerate(cfgs):
+            for seed_index, seed in enumerate(seeds):
+                run_index = (cfg_index * seed_count) + seed_index
+                steps_value = steps[0] if len(steps) == 1 else steps[run_index]
+                denoise_value = denoises[0] if len(denoises) == 1 else denoises[run_index]
 
-        values_text = ", ".join(str(value) for value in values)
-        return (values, values_text, count)
+                sampled = common_ksampler(
+                    model,
+                    seed,
+                    steps_value,
+                    cfg,
+                    sampler_name,
+                    scheduler,
+                    positive,
+                    negative,
+                    latent_image,
+                    denoise=denoise_value,
+                )[0]
+                output_samples.append(sampled["samples"])
+                run_lines.append(
+                    f"{run_index}: seed={seed}, cfg={cfg}, steps={steps_value}, denoise={denoise_value}"
+                )
 
-    def _generate_int_values(self, count, start, end):
-        if count == 1:
-            return [int(round(start))]
+        samples = torch.cat(output_samples, dim=0)
+        output_latent = dict(latent_image)
+        output_latent["samples"] = samples
+        output_latent.pop("batch_index", None)
+        run_info = f"runs={run_count}, columns={seed_count}, rows={cfg_count}\n" + "\n".join(run_lines)
 
-        step = (end - start) / (count - 1)
-        return [int(round(start + (index * step))) for index in range(count)]
-
-    def _generate_float_values(self, count, start, end, decimals):
-        if count == 1:
-            return [round(start, decimals)]
-
-        step = (end - start) / (count - 1)
-        return [round(start + (index * step), decimals) for index in range(count)]
+        return (output_latent, run_info, seed_count, cfg_count, run_count)
 
 
 def hex_to_rgb_float(hex_color: str):
@@ -415,12 +528,12 @@ class BatchImageGrid:
 
 NODE_CLASS_MAPPINGS = {
     "StatusBarOverlay": StatusBarOverlay,
-    "MultiValueGenerator": MultiValueGenerator,
+    "KSamplerMultiRun": KSamplerMultiRun,
     "BatchImageGrid": BatchImageGrid,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "StatusBarOverlay": "Status Bar Overlay",
-    "MultiValueGenerator": "Multi Value Generator",
+    "KSamplerMultiRun": "KSampler Multi Run",
     "BatchImageGrid": "Batch Image Grid",
 }
