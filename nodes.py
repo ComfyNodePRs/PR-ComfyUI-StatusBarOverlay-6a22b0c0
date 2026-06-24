@@ -1,4 +1,5 @@
 import os
+import random
 
 import numpy as np
 import torch
@@ -186,10 +187,240 @@ class StatusBarOverlay:
         return (torch.stack(output_images, dim=0),)
 
 
+class MultiValueGenerator:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "value_type": (
+                    ["seed", "int", "float"],
+                    {
+                        "default": "seed",
+                    },
+                ),
+                "batch_size": (
+                    "INT",
+                    {
+                        "default": 3,
+                        "min": 1,
+                        "max": 1024,
+                        "step": 1,
+                    },
+                ),
+                "min_value": (
+                    "FLOAT",
+                    {
+                        "default": 4.0,
+                        "min": -999999.0,
+                        "max": 999999.0,
+                        "step": 0.01,
+                    },
+                ),
+                "max_value": (
+                    "FLOAT",
+                    {
+                        "default": 8.0,
+                        "min": -999999.0,
+                        "max": 999999.0,
+                        "step": 0.01,
+                    },
+                ),
+                "seed_min": (
+                    "INT",
+                    {
+                        "default": 100000000,
+                        "min": 0,
+                        "max": 2147483647,
+                        "step": 1,
+                    },
+                ),
+                "seed_max": (
+                    "INT",
+                    {
+                        "default": 999999999,
+                        "min": 0,
+                        "max": 2147483647,
+                        "step": 1,
+                    },
+                ),
+                "float_decimals": (
+                    "INT",
+                    {
+                        "default": 2,
+                        "min": 0,
+                        "max": 8,
+                        "step": 1,
+                    },
+                ),
+            },
+        }
+
+    RETURN_TYPES = ("VALUE_LIST", "STRING", "INT")
+    RETURN_NAMES = ("values", "values_text", "batch_size")
+    FUNCTION = "generate"
+    CATEGORY = "utils/value"
+
+    def generate(self, value_type, batch_size, min_value, max_value, seed_min, seed_max, float_decimals):
+        count = int(batch_size)
+
+        if value_type == "seed":
+            start = int(seed_min)
+            end = int(seed_max)
+            if start > end:
+                raise ValueError("seed_min must be less than or equal to seed_max")
+
+            values = [random.randint(start, end) for _ in range(count)]
+        elif value_type == "int":
+            if float(min_value) > float(max_value):
+                raise ValueError("min_value must be less than or equal to max_value")
+
+            start = float(min_value)
+            end = float(max_value)
+            values = self._generate_int_values(count, start, end)
+        else:
+            start = float(min_value)
+            end = float(max_value)
+            if start > end:
+                raise ValueError("min_value must be less than or equal to max_value")
+
+            values = self._generate_float_values(count, start, end, int(float_decimals))
+
+        values_text = ", ".join(str(value) for value in values)
+        return (values, values_text, count)
+
+    def _generate_int_values(self, count, start, end):
+        if count == 1:
+            return [int(round(start))]
+
+        step = (end - start) / (count - 1)
+        return [int(round(start + (index * step))) for index in range(count)]
+
+    def _generate_float_values(self, count, start, end, decimals):
+        if count == 1:
+            return [round(start, decimals)]
+
+        step = (end - start) / (count - 1)
+        return [round(start + (index * step), decimals) for index in range(count)]
+
+
+def hex_to_rgb_float(hex_color: str):
+    hex_color = hex_color.strip().lstrip("#")
+
+    if len(hex_color) != 6:
+        raise ValueError("background_color must be a hex string like #000000")
+
+    try:
+        rgb = tuple(int(hex_color[i : i + 2], 16) / 255.0 for i in (0, 2, 4))
+    except ValueError as exc:
+        raise ValueError("background_color must be a hex string like #000000") from exc
+
+    return rgb
+
+
+class BatchImageGrid:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "images": ("IMAGE",),
+                "columns": (
+                    "INT",
+                    {
+                        "default": 3,
+                        "min": 1,
+                        "max": 64,
+                        "step": 1,
+                    },
+                ),
+                "rows": (
+                    "INT",
+                    {
+                        "default": 3,
+                        "min": 1,
+                        "max": 64,
+                        "step": 1,
+                    },
+                ),
+                "order": (
+                    ["row_major", "column_major"],
+                    {
+                        "default": "row_major",
+                    },
+                ),
+                "gap": (
+                    "INT",
+                    {
+                        "default": 0,
+                        "min": 0,
+                        "max": 256,
+                        "step": 1,
+                    },
+                ),
+                "background_color": (
+                    "STRING",
+                    {
+                        "default": "#000000",
+                    },
+                ),
+            },
+        }
+
+    RETURN_TYPES = ("IMAGE",)
+    RETURN_NAMES = ("image",)
+    FUNCTION = "make_grid"
+    CATEGORY = "image/grid"
+
+    def make_grid(self, images, columns, rows, order, gap, background_color):
+        if len(images.shape) != 4:
+            raise ValueError("images must be an IMAGE tensor with shape [B, H, W, C]")
+
+        batch_size, height, width, channels = images.shape
+        columns = int(columns)
+        rows = int(rows)
+        gap = int(gap)
+        required_count = rows * columns
+
+        if batch_size < required_count:
+            raise ValueError(
+                f"Batch Image Grid requires {required_count} images, but received {batch_size}."
+            )
+
+        output_width = (columns * width) + (gap * (columns - 1))
+        output_height = (rows * height) + (gap * (rows - 1))
+        output = images.new_zeros((1, output_height, output_width, channels))
+
+        if channels >= 3:
+            background = torch.tensor(
+                hex_to_rgb_float(background_color),
+                dtype=images.dtype,
+                device=images.device,
+            )
+            output[..., :3] = background.view(1, 1, 1, 3)
+        else:
+            hex_to_rgb_float(background_color)
+
+        for row in range(rows):
+            for col in range(columns):
+                if order == "column_major":
+                    index = (col * rows) + row
+                else:
+                    index = (row * columns) + col
+
+                y = row * (height + gap)
+                x = col * (width + gap)
+                output[0, y : y + height, x : x + width, :] = images[index]
+
+        return (output,)
+
+
 NODE_CLASS_MAPPINGS = {
     "StatusBarOverlay": StatusBarOverlay,
+    "MultiValueGenerator": MultiValueGenerator,
+    "BatchImageGrid": BatchImageGrid,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "StatusBarOverlay": "Status Bar Overlay",
+    "MultiValueGenerator": "Multi Value Generator",
+    "BatchImageGrid": "Batch Image Grid",
 }
