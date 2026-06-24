@@ -219,10 +219,11 @@ def _get_common_ksampler():
     return comfy_nodes.common_ksampler
 
 
-def _random_seeds(start, end, count):
+def _random_seeds(start, end, count, generator_seed):
     if start > end:
         raise ValueError("seed_min must be less than or equal to seed_max")
-    return [random.randint(start, end) for _ in range(count)]
+    rng = random.Random(int(generator_seed))
+    return [rng.randint(start, end) for _ in range(count)]
 
 
 def _linspace_int(start, end, count, error_name):
@@ -263,13 +264,18 @@ def _parse_float_sequence(value, name, expected_count):
     return values
 
 
-def _axis_values(axis, count, min_value, max_value):
+def _axis_values(axis, count, min_value, max_value, seed_generator_seed):
     count = int(count)
     if count < 1 or count > 5:
         raise ValueError("axis count must be between 1 and 5")
 
     if axis == "seed":
-        return _random_seeds(int(round(min_value)), int(round(max_value)), count)
+        return _random_seeds(
+            int(round(min_value)),
+            int(round(max_value)),
+            count,
+            seed_generator_seed,
+        )
     if axis == "steps":
         return _linspace_int(float(min_value), float(max_value), count, "steps")
     if axis == "cfg":
@@ -297,6 +303,10 @@ def _format_run_status(params):
         f"seed={params['seed']}, steps={params['steps']}, cfg={params['cfg']}, "
         f"denoise={params['denoise']}, sampler={params['sampler_name']}, scheduler={params['scheduler']}"
     )
+
+
+def _format_changed_values(params, x_axis, y_axis):
+    return f"{x_axis}={params[x_axis]}, {y_axis}={params[y_axis]}"
 
 
 class KSamplerMultiRun:
@@ -344,6 +354,15 @@ class KSamplerMultiRun:
                         "min": 0.0,
                         "max": 1.0,
                         "step": 0.01,
+                    },
+                ),
+                "seed_generator_seed": (
+                    "INT",
+                    {
+                        "default": 0,
+                        "min": 0,
+                        "max": 0xFFFFFFFFFFFFFFFF,
+                        "step": 1,
                     },
                 ),
                 "x_axis": (
@@ -415,8 +434,16 @@ class KSamplerMultiRun:
             },
         }
 
-    RETURN_TYPES = ("LATENT", "STRING", "VALUE_LIST", "INT", "INT", "INT")
-    RETURN_NAMES = ("samples", "run_info", "status_list", "columns", "rows", "batch_size")
+    RETURN_TYPES = ("LATENT", "STRING", "VALUE_LIST", "VALUE_LIST", "INT", "INT", "INT")
+    RETURN_NAMES = (
+        "samples",
+        "run_info",
+        "status_list",
+        "changed_values_list",
+        "columns",
+        "rows",
+        "batch_size",
+    )
     FUNCTION = "sample_multi"
     CATEGORY = "sampling"
 
@@ -432,6 +459,7 @@ class KSamplerMultiRun:
         negative,
         latent_image,
         denoise,
+        seed_generator_seed,
         x_axis,
         x_count,
         x_min,
@@ -456,18 +484,21 @@ class KSamplerMultiRun:
             x_count,
             float(x_min),
             float(x_max),
+            int(seed_generator_seed),
         )
         y_values = _axis_values(
             y_axis,
             y_count,
             float(y_min),
             float(y_max),
+            int(seed_generator_seed),
         )
         common_ksampler = _get_common_ksampler()
 
         output_samples = []
         run_lines = []
         status_list = []
+        changed_values_list = []
 
         for y_index, y_value in enumerate(y_values):
             for x_index, x_value in enumerate(x_values):
@@ -496,17 +527,23 @@ class KSamplerMultiRun:
                     denoise=params["denoise"],
                 )[0]
                 status = _format_run_status(params)
+                changed_values = _format_changed_values(params, x_axis, y_axis)
                 output_samples.append(sampled["samples"])
                 status_list.append(status)
+                changed_values_list.append(changed_values)
                 run_lines.append(f"{run_index}: {status}")
 
         samples = torch.cat(output_samples, dim=0)
         output_latent = dict(latent_image)
         output_latent["samples"] = samples
         output_latent.pop("batch_index", None)
-        run_info = f"runs={run_count}, columns={x_count}, rows={y_count}, x_axis={x_axis}, y_axis={y_axis}\n" + "\n".join(run_lines)
+        run_info = (
+            f"runs={run_count}, columns={x_count}, rows={y_count}, "
+            f"x_axis={x_axis}, y_axis={y_axis}, seed_generator_seed={seed_generator_seed}\n"
+            + "\n".join(run_lines)
+        )
 
-        return (output_latent, run_info, status_list, x_count, y_count, run_count)
+        return (output_latent, run_info, status_list, changed_values_list, x_count, y_count, run_count)
 
 
 class BatchStatusBarOverlay:

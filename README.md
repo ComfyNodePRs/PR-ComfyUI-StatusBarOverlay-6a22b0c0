@@ -29,24 +29,26 @@ For each image in the batch, the node fills the top `bar_height` pixels with `ba
 
 - Name: `KSampler Multi Run`
 - Category: `sampling`
-- Outputs: `LATENT`, `STRING`, `VALUE_LIST`, `INT`, `INT`, `INT`
+- Outputs: `LATENT`, `STRING`, `VALUE_LIST`, `VALUE_LIST`, `INT`, `INT`, `INT`
 
 Runs ComfyUI's sampler multiple times across two selected axes. The node is limited to `5 x 5`, or 25 runs maximum.
 
 Inputs:
 
 - Standard KSampler inputs: `model`, `seed`, `steps`, `cfg`, `sampler_name`, `scheduler`, `positive`, `negative`, `latent_image`, `denoise`
+- `seed_generator_seed`: controls the random seed list when `seed` is selected as an axis. The same value with the same seed range and count produces the same seed list.
 - `x_axis`, `y_axis`: choose from `seed`, `steps`, `cfg`, `denoise`
 - `x_count`, `y_count`: axis value count, max `5`
 - `x_min`, `x_max`, `y_min`, `y_max`: numeric ranges for `seed`, `steps`, `cfg`, and `denoise`
 
-Selected axis values override the matching standard KSampler input. Other standard inputs are reused for every run.
+Selected axis values override the matching standard KSampler input. Other standard inputs are reused for every run. When `seed` is not selected as an axis, the standard `seed` input is used normally.
 
 Outputs:
 
 - `samples`: latent batch from all runs
 - `run_info`: readable summary of each run
 - `status_list`: per-image status text for `Batch Status Bar Overlay`
+- `changed_values_list`: per-image text containing only the selected x/y axis values
 - `columns`: x-axis count, useful for `Batch Image Grid`
 - `rows`: y-axis count, useful for `Batch Image Grid`
 - `batch_size`: total run count
@@ -57,6 +59,7 @@ Example:
 - `x_count = 3`
 - `x_min = 100000000`
 - `x_max = 999999999`
+- `seed_generator_seed = 0`
 - `y_axis = cfg`
 - `y_count = 3`
 - `y_min = 4.0`
