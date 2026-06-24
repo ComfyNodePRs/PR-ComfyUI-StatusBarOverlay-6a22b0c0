@@ -29,41 +29,56 @@ For each image in the batch, the node fills the top `bar_height` pixels with `ba
 
 - Name: `KSampler Multi Run`
 - Category: `sampling`
-- Outputs: `LATENT`, `STRING`, `INT`, `INT`, `INT`
+- Outputs: `LATENT`, `STRING`, `VALUE_LIST`, `INT`, `INT`, `INT`
 
-Runs ComfyUI's sampler multiple times for a random seed x CFG grid. The node is limited to `5 x 5`, or 25 runs maximum.
+Runs ComfyUI's sampler multiple times across two selected axes. The node is limited to `5 x 5`, or 25 runs maximum.
 
 Inputs:
 
-- `seed_count`: number of seed values, max `5`
-- `seed_min`, `seed_max`: random seed range
-- `cfg_count`: number of CFG values, max `5`
-- `cfg_min`, `cfg_max`: CFG range
-- `cfg_decimals`: decimal places for generated CFG values
-- `steps_values`: comma-separated step values. Use one value for all runs, or one value per run.
-- `denoise_values`: comma-separated denoise values. Use one value for all runs, or one value per run.
+- Standard KSampler inputs: `model`, `seed`, `steps`, `cfg`, `sampler_name`, `scheduler`, `positive`, `negative`, `latent_image`, `denoise`
+- `x_axis`, `y_axis`: choose from `seed`, `steps`, `cfg`, `denoise`
+- `x_count`, `y_count`: axis value count, max `5`
+- `x_min`, `x_max`, `y_min`, `y_max`: numeric ranges for `seed`, `steps`, `cfg`, and `denoise`
+
+Selected axis values override the matching standard KSampler input. Other standard inputs are reused for every run.
 
 Outputs:
 
 - `samples`: latent batch from all runs
 - `run_info`: readable summary of each run
-- `columns`: seed count, useful for `Batch Image Grid`
-- `rows`: CFG count, useful for `Batch Image Grid`
+- `status_list`: per-image status text for `Batch Status Bar Overlay`
+- `columns`: x-axis count, useful for `Batch Image Grid`
+- `rows`: y-axis count, useful for `Batch Image Grid`
 - `batch_size`: total run count
 
 Example:
 
-- `seed_count = 3`
-- `seed_min = 100000000`
-- `seed_max = 999999999`
-- `cfg_count = 3`
-- `cfg_min = 4.0`
-- `cfg_max = 8.0`
-- `steps_values = 20`
-- `denoise_values = 1.0`
+- `x_axis = seed`
+- `x_count = 3`
+- `x_min = 100000000`
+- `x_max = 999999999`
+- `y_axis = cfg`
+- `y_count = 3`
+- `y_min = 4.0`
+- `y_max = 8.0`
 
 This creates 9 latent samples. Connect `columns` and `rows` to `Batch Image Grid` after `VAEDecode`.
-Seeds are placed on the horizontal axis, and CFG values are placed on the vertical axis.
+The x-axis is placed horizontally, and the y-axis is placed vertically.
+
+## Batch Status Bar Overlay
+
+- Name: `Batch Status Bar Overlay`
+- Category: `image/overlay`
+- Output: `IMAGE`
+
+Draws per-image status text over an image batch. Connect `KSampler Multi Run`'s `status_list` output to this node.
+
+Example workflow:
+
+1. `KSampler Multi Run` creates latent batch plus `status_list`.
+2. `VAEDecode` converts the latent batch to image batch.
+3. `Batch Status Bar Overlay` draws each image's matching status line.
+4. `Batch Image Grid` merges the labeled image batch into a grid.
 
 ## Batch Image Grid
 
@@ -75,7 +90,7 @@ Merges an `IMAGE` batch into one larger grid image.
 
 Example workflow:
 
-1. Add status text to each image first with `Status Bar Overlay`.
+1. Add status text to each image first with `Batch Status Bar Overlay`.
 2. Send the resulting batch images into `Batch Image Grid`.
 3. For 3 seeds x 3 CFG values, set:
    - `columns = 3`

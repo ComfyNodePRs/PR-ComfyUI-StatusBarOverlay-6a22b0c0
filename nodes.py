@@ -13,6 +13,7 @@ except ImportError:
 
 
 _COMMON_KSAMPLER_OVERRIDE = None
+AXIS_OPTIONS = ["seed", "steps", "cfg", "denoise"]
 
 
 def hex_to_rgb(hex_color: str):
@@ -224,9 +225,19 @@ def _random_seeds(start, end, count):
     return [random.randint(start, end) for _ in range(count)]
 
 
+def _linspace_int(start, end, count, error_name):
+    if start > end:
+        raise ValueError(f"{error_name}_min must be less than or equal to {error_name}_max")
+    if count == 1:
+        return [int(round(start))]
+
+    step = (end - start) / (count - 1)
+    return [int(round(start + (index * step))) for index in range(count)]
+
+
 def _linspace_float(start, end, count, decimals):
     if start > end:
-        raise ValueError("cfg_min must be less than or equal to cfg_max")
+        raise ValueError("axis min must be less than or equal to axis max")
     if count == 1:
         return [round(float(start), decimals)]
 
@@ -252,168 +263,325 @@ def _parse_float_sequence(value, name, expected_count):
     return values
 
 
+def _axis_values(axis, count, min_value, max_value):
+    count = int(count)
+    if count < 1 or count > 5:
+        raise ValueError("axis count must be between 1 and 5")
+
+    if axis == "seed":
+        return _random_seeds(int(round(min_value)), int(round(max_value)), count)
+    if axis == "steps":
+        return _linspace_int(float(min_value), float(max_value), count, "steps")
+    if axis == "cfg":
+        return _linspace_float(float(min_value), float(max_value), count, 2)
+    if axis == "denoise":
+        return _linspace_float(float(min_value), float(max_value), count, 3)
+    raise ValueError(f"Unsupported axis: {axis}")
+
+
+def _apply_axis_value(params, axis, value):
+    if axis == "seed":
+        params["seed"] = int(value)
+    elif axis == "steps":
+        params["steps"] = int(value)
+    elif axis == "cfg":
+        params["cfg"] = float(value)
+    elif axis == "denoise":
+        params["denoise"] = float(value)
+    else:
+        raise ValueError(f"Unsupported axis: {axis}")
+
+
+def _format_run_status(params):
+    return (
+        f"seed={params['seed']}, steps={params['steps']}, cfg={params['cfg']}, "
+        f"denoise={params['denoise']}, sampler={params['sampler_name']}, scheduler={params['scheduler']}"
+    )
+
+
 class KSamplerMultiRun:
     @classmethod
     def INPUT_TYPES(cls):
         return {
             "required": {
                 "model": ("MODEL",),
-                "positive": ("CONDITIONING",),
-                "negative": ("CONDITIONING",),
-                "latent_image": ("LATENT",),
-                "seed_count": (
+                "seed": (
                     "INT",
                     {
-                        "default": 3,
-                        "min": 1,
-                        "max": 5,
-                        "step": 1,
-                    },
-                ),
-                "seed_min": (
-                    "INT",
-                    {
-                        "default": 100000000,
+                        "default": 0,
                         "min": 0,
-                        "max": 2147483647,
-                        "step": 1,
+                        "max": 0xFFFFFFFFFFFFFFFF,
+                        "control_after_generate": True,
                     },
                 ),
-                "seed_max": (
+                "steps": (
                     "INT",
                     {
-                        "default": 999999999,
-                        "min": 0,
-                        "max": 2147483647,
-                        "step": 1,
-                    },
-                ),
-                "cfg_count": (
-                    "INT",
-                    {
-                        "default": 3,
+                        "default": 20,
                         "min": 1,
-                        "max": 5,
-                        "step": 1,
+                        "max": 10000,
                     },
                 ),
-                "cfg_min": (
-                    "FLOAT",
-                    {
-                        "default": 4.0,
-                        "min": 0.0,
-                        "max": 100.0,
-                        "step": 0.01,
-                        "round": 0.01,
-                    },
-                ),
-                "cfg_max": (
+                "cfg": (
                     "FLOAT",
                     {
                         "default": 8.0,
                         "min": 0.0,
                         "max": 100.0,
-                        "step": 0.01,
+                        "step": 0.1,
                         "round": 0.01,
-                    },
-                ),
-                "cfg_decimals": (
-                    "INT",
-                    {
-                        "default": 2,
-                        "min": 0,
-                        "max": 8,
-                        "step": 1,
-                    },
-                ),
-                "steps_values": (
-                    "STRING",
-                    {
-                        "default": "20",
-                        "multiline": False,
-                    },
-                ),
-                "denoise_values": (
-                    "STRING",
-                    {
-                        "default": "1.0",
-                        "multiline": False,
                     },
                 ),
                 "sampler_name": (_sampler_names(),),
                 "scheduler": (_scheduler_names(),),
+                "positive": ("CONDITIONING",),
+                "negative": ("CONDITIONING",),
+                "latent_image": ("LATENT",),
+                "denoise": (
+                    "FLOAT",
+                    {
+                        "default": 1.0,
+                        "min": 0.0,
+                        "max": 1.0,
+                        "step": 0.01,
+                    },
+                ),
+                "x_axis": (
+                    AXIS_OPTIONS,
+                    {
+                        "default": "seed",
+                    },
+                ),
+                "x_count": (
+                    "INT",
+                    {
+                        "default": 3,
+                        "min": 1,
+                        "max": 5,
+                        "step": 1,
+                    },
+                ),
+                "x_min": (
+                    "FLOAT",
+                    {
+                        "default": 100000000.0,
+                        "min": -999999999.0,
+                        "max": 999999999.0,
+                        "step": 0.01,
+                    },
+                ),
+                "x_max": (
+                    "FLOAT",
+                    {
+                        "default": 999999999.0,
+                        "min": -999999999.0,
+                        "max": 999999999.0,
+                        "step": 0.01,
+                    },
+                ),
+                "y_axis": (
+                    AXIS_OPTIONS,
+                    {
+                        "default": "cfg",
+                    },
+                ),
+                "y_count": (
+                    "INT",
+                    {
+                        "default": 3,
+                        "min": 1,
+                        "max": 5,
+                        "step": 1,
+                    },
+                ),
+                "y_min": (
+                    "FLOAT",
+                    {
+                        "default": 4.0,
+                        "min": -999999999.0,
+                        "max": 999999999.0,
+                        "step": 0.01,
+                    },
+                ),
+                "y_max": (
+                    "FLOAT",
+                    {
+                        "default": 8.0,
+                        "min": -999999999.0,
+                        "max": 999999999.0,
+                        "step": 0.01,
+                    },
+                ),
             },
         }
 
-    RETURN_TYPES = ("LATENT", "STRING", "INT", "INT", "INT")
-    RETURN_NAMES = ("samples", "run_info", "columns", "rows", "batch_size")
+    RETURN_TYPES = ("LATENT", "STRING", "VALUE_LIST", "INT", "INT", "INT")
+    RETURN_NAMES = ("samples", "run_info", "status_list", "columns", "rows", "batch_size")
     FUNCTION = "sample_multi"
     CATEGORY = "sampling"
 
     def sample_multi(
         self,
         model,
+        seed,
+        steps,
+        cfg,
+        sampler_name,
+        scheduler,
         positive,
         negative,
         latent_image,
-        seed_count,
-        seed_min,
-        seed_max,
-        cfg_count,
-        cfg_min,
-        cfg_max,
-        cfg_decimals,
-        steps_values,
-        denoise_values,
-        sampler_name,
-        scheduler,
+        denoise,
+        x_axis,
+        x_count,
+        x_min,
+        x_max,
+        y_axis,
+        y_count,
+        y_min,
+        y_max,
     ):
-        seed_count = int(seed_count)
-        cfg_count = int(cfg_count)
-        run_count = seed_count * cfg_count
+        if x_axis == y_axis:
+            raise ValueError("x_axis and y_axis must be different.")
 
-        if seed_count > 5 or cfg_count > 5 or run_count > 25:
-            raise ValueError("KSampler Multi Run is limited to 5 seeds x 5 cfg values, max 25 runs.")
+        x_count = int(x_count)
+        y_count = int(y_count)
+        run_count = x_count * y_count
 
-        seeds = _random_seeds(int(seed_min), int(seed_max), seed_count)
-        cfgs = _linspace_float(float(cfg_min), float(cfg_max), cfg_count, int(cfg_decimals))
-        steps = _parse_int_sequence(steps_values, "steps_values", run_count)
-        denoises = _parse_float_sequence(denoise_values, "denoise_values", run_count)
+        if x_count > 5 or y_count > 5 or run_count > 25:
+            raise ValueError("KSampler Multi Run is limited to 5 x 5, max 25 runs.")
+
+        x_values = _axis_values(
+            x_axis,
+            x_count,
+            float(x_min),
+            float(x_max),
+        )
+        y_values = _axis_values(
+            y_axis,
+            y_count,
+            float(y_min),
+            float(y_max),
+        )
         common_ksampler = _get_common_ksampler()
 
         output_samples = []
         run_lines = []
+        status_list = []
 
-        for cfg_index, cfg in enumerate(cfgs):
-            for seed_index, seed in enumerate(seeds):
-                run_index = (cfg_index * seed_count) + seed_index
-                steps_value = steps[0] if len(steps) == 1 else steps[run_index]
-                denoise_value = denoises[0] if len(denoises) == 1 else denoises[run_index]
+        for y_index, y_value in enumerate(y_values):
+            for x_index, x_value in enumerate(x_values):
+                run_index = (y_index * x_count) + x_index
+                params = {
+                    "seed": int(seed),
+                    "steps": int(steps),
+                    "cfg": float(cfg),
+                    "sampler_name": sampler_name,
+                    "scheduler": scheduler,
+                    "denoise": float(denoise),
+                }
+                _apply_axis_value(params, x_axis, x_value)
+                _apply_axis_value(params, y_axis, y_value)
 
                 sampled = common_ksampler(
                     model,
-                    seed,
-                    steps_value,
-                    cfg,
-                    sampler_name,
-                    scheduler,
+                    params["seed"],
+                    params["steps"],
+                    params["cfg"],
+                    params["sampler_name"],
+                    params["scheduler"],
                     positive,
                     negative,
                     latent_image,
-                    denoise=denoise_value,
+                    denoise=params["denoise"],
                 )[0]
+                status = _format_run_status(params)
                 output_samples.append(sampled["samples"])
-                run_lines.append(
-                    f"{run_index}: seed={seed}, cfg={cfg}, steps={steps_value}, denoise={denoise_value}"
-                )
+                status_list.append(status)
+                run_lines.append(f"{run_index}: {status}")
 
         samples = torch.cat(output_samples, dim=0)
         output_latent = dict(latent_image)
         output_latent["samples"] = samples
         output_latent.pop("batch_index", None)
-        run_info = f"runs={run_count}, columns={seed_count}, rows={cfg_count}\n" + "\n".join(run_lines)
+        run_info = f"runs={run_count}, columns={x_count}, rows={y_count}, x_axis={x_axis}, y_axis={y_axis}\n" + "\n".join(run_lines)
 
-        return (output_latent, run_info, seed_count, cfg_count, run_count)
+        return (output_latent, run_info, status_list, x_count, y_count, run_count)
+
+
+class BatchStatusBarOverlay:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "image": ("IMAGE",),
+                "status_list": ("VALUE_LIST",),
+                "bar_height": ("INT", {"default": 30, "min": 1, "max": 512, "step": 1}),
+                "bar_color": ("STRING", {"default": "#FFFFFF"}),
+                "text_color": ("STRING", {"default": "#000000"}),
+                "font_size": ("INT", {"default": 18, "min": 1, "max": 256, "step": 1}),
+                "x": ("INT", {"default": 8, "min": 0, "max": 4096, "step": 1}),
+                "y": ("INT", {"default": 5, "min": 0, "max": 4096, "step": 1}),
+                "align": (["left", "center", "right"], {"default": "left"}),
+            },
+            "optional": {
+                "font_path": ("STRING", {"default": ""}),
+            },
+        }
+
+    RETURN_TYPES = ("IMAGE",)
+    RETURN_NAMES = ("image",)
+    FUNCTION = "overlay_status_list"
+    CATEGORY = "image/overlay"
+
+    def overlay_status_list(
+        self,
+        image,
+        status_list,
+        bar_height,
+        bar_color,
+        text_color,
+        font_size,
+        x,
+        y,
+        align,
+        font_path="",
+    ):
+        statuses = list(status_list)
+        if len(statuses) < len(image):
+            raise ValueError(f"status_list has {len(statuses)} values, but image batch has {len(image)} images.")
+
+        bar_rgb = hex_to_rgb(bar_color)
+        text_rgb = hex_to_rgb(text_color)
+        font = None
+        output_images = []
+
+        for index, img in enumerate(image):
+            pil_img = tensor_to_pil(img).convert("RGB")
+            draw = ImageDraw.Draw(pil_img)
+            width, height = pil_img.size
+            safe_bar_height = min(int(bar_height), height)
+            draw.rectangle([(0, 0), (width - 1, safe_bar_height - 1)], fill=bar_rgb)
+
+            if font is None:
+                if font_path and os.path.exists(font_path):
+                    try:
+                        font = ImageFont.truetype(font_path, font_size)
+                    except Exception:
+                        font = ImageFont.load_default()
+                else:
+                    try:
+                        font = ImageFont.truetype("arial.ttf", font_size)
+                    except Exception:
+                        font = ImageFont.load_default()
+
+            status = str(statuses[index])
+            text_width, _ = get_text_size(draw, status, font)
+            text_x = calculate_text_x(align, width, text_width, x)
+            draw.text((text_x, y), status, fill=text_rgb, font=font)
+            output_images.append(pil_to_tensor(pil_img))
+
+        return (torch.stack(output_images, dim=0),)
 
 
 def hex_to_rgb_float(hex_color: str):
@@ -529,11 +697,13 @@ class BatchImageGrid:
 NODE_CLASS_MAPPINGS = {
     "StatusBarOverlay": StatusBarOverlay,
     "KSamplerMultiRun": KSamplerMultiRun,
+    "BatchStatusBarOverlay": BatchStatusBarOverlay,
     "BatchImageGrid": BatchImageGrid,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "StatusBarOverlay": "Status Bar Overlay",
     "KSamplerMultiRun": "KSampler Multi Run",
+    "BatchStatusBarOverlay": "Batch Status Bar Overlay",
     "BatchImageGrid": "Batch Image Grid",
 }
